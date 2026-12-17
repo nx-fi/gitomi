@@ -61,6 +61,9 @@ const RefQuery = struct {
     kind: RefKindFilter = .all,
     location: RefLocationFilter = .all,
     sort: RefSort = .{},
+    /// Whitespace-separated terms; a ref matches when its name contains every
+    /// term, case ignored. Borrowed from the request target's decoded value.
+    search: []const u8 = "",
 };
 
 const RefHrefOverride = struct {
@@ -112,7 +115,11 @@ pub fn renderRefsPage(allocator: Allocator, repo: Repo, target: []const u8, csrf
     else
         null;
     const pagination = try shared.paginationFromTarget(allocator, target, refs_default_page_size, refs_max_page_size);
-    return renderRefsPageWithFlash(allocator, repo, flash, refQueryFromTarget(target), pagination, csrf_token);
+    const search_owned = try shared.queryValueOwned(allocator, target, "q");
+    defer if (search_owned) |value| allocator.free(value);
+    var query = refQueryFromTarget(target);
+    if (search_owned) |value| query.search = std.mem.trim(u8, value, " \t\r\n");
+    return renderRefsPageWithFlash(allocator, repo, flash, query, pagination, csrf_token);
 }
 
 pub fn handleRefsSyncPost(allocator: Allocator, repo: Repo, stream: @import("compat").net.Stream, form_body: []const u8, csrf_token: []const u8) !void {
@@ -276,12 +283,12 @@ fn renderRefsPageWithFlash(allocator: Allocator, repo: Repo, flash: ?Flash, quer
     }) catch try allocator.dupe(u8, "");
     defer allocator.free(refs);
 
-    const counts = countRefsByKind(refs);
     const rows = try parseRefRows(allocator, refs);
     defer allocator.free(rows);
     sortRefRows(rows, query.sort);
+    const counts = countRefRowsByKind(rows, query.search);
 
-    const location_counts = countRefsByLocation(rows, query.kind);
+    const location_counts = countRefsByLocation(rows, query.kind, query.search);
     const total_matching_refs = refLocationCount(location_counts, query.location);
     try appendRefsFilters(&buf, allocator, query, counts);
 
@@ -312,7 +319,7 @@ fn renderRefsPageWithFlash(allocator: Allocator, repo: Repo, flash: ?Flash, quer
     }
 
     if (shown == 0) {
-        try appendEmptyCell(&buf, allocator, 5, if (pagination.page > 1) "No refs on this page." else if (query.kind == .all and query.location == .all) "No refs found." else "No matching refs found.");
+        try appendEmptyCell(&buf, allocator, 5, if (pagination.page > 1) "No refs on this page." else if (query.kind == .all and query.location == .all and query.search.len == 0) "No refs found." else "No matching refs found.");
     }
 
     try buf.appendSlice(allocator,
@@ -338,8 +345,48 @@ fn appendRefsFilters(buf: *std.ArrayList(u8), allocator: Allocator, query: RefQu
     try appendRefsFilterTab(buf, allocator, query, "Tags", counts.tags, .tags, "icon-tag");
     try appendTemplate(buf, allocator,
         \\  </nav>
-        \\</div>
+        \\  <form class="list-search refs-search" method="get" action="/refs" role="search">
     , .{});
+    // The search replaces the page, so keep every other choice the page shows.
+    switch (query.kind) {
+        .all => {},
+        .branches => try appendHiddenInput(buf, allocator, "type", "branches"),
+        .tags => try appendHiddenInput(buf, allocator, "type", "tags"),
+    }
+    if (refLocationQueryValue(query.location)) |value| try appendHiddenInput(buf, allocator, "location", value);
+    if (!(query.sort.field == .ref and query.sort.direction == .asc)) {
+        try appendHiddenInput(buf, allocator, "sort", switch (query.sort.field) {
+            .ref => "ref",
+            .updated => "updated",
+        });
+        if (query.sort.direction != refSortDefaultDirection(query.sort.field)) {
+            try appendHiddenInput(buf, allocator, "dir", switch (query.sort.direction) {
+                .asc => "asc",
+                .desc => "desc",
+            });
+        }
+    }
+    try appendTemplate(buf, allocator,
+        \\    <label class="list-search-field"><span class="button-icon icon-search" aria-hidden="true"></span><input type="search" name="q" value="{search}" placeholder="Search refs" aria-label="Search refs" autocomplete="off" spellcheck="false" data-list-search></label>
+        \\  </form>
+        \\</div>
+    , .{ .search = query.search });
+}
+
+fn appendHiddenInput(buf: *std.ArrayList(u8), allocator: Allocator, name: []const u8, value: []const u8) !void {
+    try appendTemplate(buf, allocator,
+        \\<input type="hidden" name="{name}" value="{value}">
+    , .{ .name = name, .value = value });
+}
+
+fn refLocationQueryValue(location: RefLocationFilter) ?[]const u8 {
+    return switch (location) {
+        .all => null,
+        .gitomi => "gitomi",
+        .local_cache => "local-cache",
+        .local => "local",
+        .remote => "remote",
+    };
 }
 
 fn appendRefsFilterTab(
@@ -526,14 +573,11 @@ fn appendRefsHref(buf: *std.ArrayList(u8), allocator: Allocator, query: RefQuery
         .branches => try shared.appendQueryParam(buf, allocator, &first, "type", "branches"),
         .tags => try shared.appendQueryParam(buf, allocator, &first, "type", "tags"),
     }
-    switch (override.location orelse query.location) {
-        .all => {},
-        .gitomi => try shared.appendQueryParam(buf, allocator, &first, "location", "gitomi"),
-        .local_cache => try shared.appendQueryParam(buf, allocator, &first, "location", "local-cache"),
-        .local => try shared.appendQueryParam(buf, allocator, &first, "location", "local"),
-        .remote => try shared.appendQueryParam(buf, allocator, &first, "location", "remote"),
+    if (refLocationQueryValue(override.location orelse query.location)) |value| {
+        try shared.appendQueryParam(buf, allocator, &first, "location", value);
     }
     try appendRefSortQueryParams(buf, allocator, &first, override.sort orelse query.sort);
+    if (query.search.len != 0) try shared.appendQueryParam(buf, allocator, &first, "q", query.search);
     if (override.page) |page| {
         const pagination = shared.Pagination{
             .page = page,
@@ -680,21 +724,6 @@ fn queryValueEquals(target: []const u8, key: []const u8, expected: []const u8) b
     return false;
 }
 
-fn countRefsByKind(refs: []const u8) RefCounts {
-    var counts = RefCounts{};
-    var lines = std.mem.splitScalar(u8, refs, '\n');
-    while (lines.next()) |line_raw| {
-        const line = std.mem.trim(u8, line_raw, " \t\r\n");
-        if (line.len == 0) continue;
-        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse line.len;
-        const ref = line[0..tab];
-        counts.all += 1;
-        if (refIsBranch(ref)) counts.branches += 1;
-        if (refIsTag(ref)) counts.tags += 1;
-    }
-    return counts;
-}
-
 fn parseRefRows(allocator: Allocator, refs: []const u8) ![]RefRow {
     var rows: std.ArrayList(RefRow) = .empty;
     errdefer rows.deinit(allocator);
@@ -818,10 +847,11 @@ fn shortOid(oid: []const u8) []const u8 {
     return oid[0..@min(oid.len, 7)];
 }
 
-fn countRefsByLocation(rows: []const RefRow, kind: RefKindFilter) RefLocationCounts {
+fn countRefsByLocation(rows: []const RefRow, kind: RefKindFilter, search: []const u8) RefLocationCounts {
     var counts = RefLocationCounts{};
     for (rows) |row| {
         if (!refMatchesKindFilter(row.ref, kind)) continue;
+        if (!refMatchesSearch(row.ref, search)) continue;
         counts.all += 1;
         switch (refScopeLocation(row.scope)) {
             .all => {},
@@ -845,7 +875,34 @@ fn refLocationCount(counts: RefLocationCounts, location: RefLocationFilter) usiz
 }
 
 fn refMatchesQuery(row: RefRow, query: RefQuery) bool {
-    return refMatchesKindFilter(row.ref, query.kind) and refMatchesLocationFilter(row.scope, query.location);
+    return refMatchesKindFilter(row.ref, query.kind) and
+        refMatchesLocationFilter(row.scope, query.location) and
+        refMatchesSearch(row.ref, query.search);
+}
+
+fn refMatchesSearch(ref: []const u8, search: []const u8) bool {
+    var terms = std.mem.tokenizeAny(u8, search, " \t\r\n");
+    while (terms.next()) |term| {
+        if (std.ascii.indexOfIgnoreCase(ref, term) == null) return false;
+    }
+    return true;
+}
+
+fn countRefRowsByKind(rows: []const RefRow, search: []const u8) RefCounts {
+    var counts = RefCounts{};
+    for (rows) |row| {
+        if (!refMatchesSearch(row.ref, search)) continue;
+        counts.all += 1;
+        if (refIsBranch(row.ref)) counts.branches += 1;
+        if (refIsTag(row.ref)) counts.tags += 1;
+    }
+    return counts;
+}
+
+test "web refs search matches every term case-insensitively" {
+    try std.testing.expect(refMatchesSearch("refs/heads/agent/Kernel-Machines", ""));
+    try std.testing.expect(refMatchesSearch("refs/heads/agent/Kernel-Machines", "kernel agent"));
+    try std.testing.expect(!refMatchesSearch("refs/heads/agent/Kernel-Machines", "kernel tags"));
 }
 
 fn refMatchesKindFilter(ref: []const u8, filter: RefKindFilter) bool {
@@ -956,15 +1013,23 @@ test "web refs parse location filter and sort query" {
 }
 
 test "web refs counts refs by kind" {
-    const counts = countRefsByKind(
-        "refs/heads/main\tabc\t1 day ago\n" ++
-            "refs/remotes/origin/main\tdef\t2 days ago\n" ++
-            "refs/tags/v1\t123\t3 days ago\n" ++
-            "refs/gitomi/genesis\t456\t4 days ago\n",
+    const rows = try parseRefRows(
+        std.testing.allocator,
+        "refs/heads/main\tabc\tabc\t1\t1 day ago\n" ++
+            "refs/remotes/origin/main\tdef\tdef\t2\t2 days ago\n" ++
+            "refs/tags/v1\t123\t123\t3\t3 days ago\n" ++
+            "refs/gitomi/genesis\t456\t456\t4\t4 days ago\n",
     );
+    defer std.testing.allocator.free(rows);
+    const counts = countRefRowsByKind(rows, "");
     try std.testing.expectEqual(@as(usize, 4), counts.all);
     try std.testing.expectEqual(@as(usize, 2), counts.branches);
     try std.testing.expectEqual(@as(usize, 1), counts.tags);
+
+    const searched = countRefRowsByKind(rows, "MAIN");
+    try std.testing.expectEqual(@as(usize, 2), searched.all);
+    try std.testing.expectEqual(@as(usize, 2), searched.branches);
+    try std.testing.expectEqual(@as(usize, 0), searched.tags);
 }
 
 test "web refs filters locations and sorts materialized rows" {
@@ -977,7 +1042,7 @@ test "web refs filters locations and sorts materialized rows" {
     );
     defer std.testing.allocator.free(rows);
 
-    const location_counts = countRefsByLocation(rows, .all);
+    const location_counts = countRefsByLocation(rows, .all, "");
     try std.testing.expectEqual(@as(usize, 4), location_counts.all);
     try std.testing.expectEqual(@as(usize, 1), location_counts.gitomi);
     try std.testing.expectEqual(@as(usize, 1), location_counts.local_cache);

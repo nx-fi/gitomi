@@ -40,6 +40,8 @@ pub const PathHref = struct {
     ref: []const u8,
     path: []const u8 = "",
     view: ?[]const u8 = null,
+    /// The ref shown beside `ref` in the file compare split.
+    compare: ?[]const u8 = null,
 };
 
 pub fn literalHref(value: []const u8) Href {
@@ -121,6 +123,10 @@ fn appendPathHref(buf: *std.ArrayList(u8), allocator: Allocator, route: []const 
     if (href.view) |view| {
         try buf.appendSlice(allocator, "&amp;view=");
         try appendUrlEncoded(buf, allocator, view);
+    }
+    if (href.compare) |compare| {
+        try buf.appendSlice(allocator, "&amp;compare=");
+        try appendUrlEncoded(buf, allocator, compare);
     }
 }
 

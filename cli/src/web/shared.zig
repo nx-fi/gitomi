@@ -25,7 +25,7 @@ const loadConfig = repo_mod.loadConfig;
 const default_web_shortcut_leader = "Space";
 const default_web_shortcut_keys = "A S D F J K L E R U I O W Q P Z X C V B N M G H Y T";
 const default_web_shortcut_timeout_ms: u64 = 900;
-const asset_version = "20260519-root-fast-load";
+const asset_version = "20261217-compare-split";
 
 const WebStats = struct {
     inbox_refs: usize = 0,
@@ -1307,6 +1307,7 @@ pub fn appendShellEnd(buf: *std.ArrayList(u8), allocator: Allocator) !void {
         \\<script defer src="/shortcuts.js?v={asset_version}"></script>
         \\<script defer src="/fuzzy-search.js?v={asset_version}"></script>
         \\<script defer src="/tree.js?v={asset_version}"></script>
+        \\<script defer src="/ref-menu.js?v={asset_version}"></script>
         \\<script defer src="/code.js?v={asset_version}"></script>
         \\<script defer src="/pdf.js?v={asset_version}"></script>
         \\<script defer src="/projects.js?v={asset_version}"></script>
@@ -1316,6 +1317,7 @@ pub fn appendShellEnd(buf: *std.ArrayList(u8), allocator: Allocator) !void {
         \\<script defer src="/vendor/katex/auto-render.min.js"></script>
         \\<script defer src="/vendor/mermaid/mermaid.min.js"></script>
         \\<script defer src="/markdown.js?v={asset_version}"></script>
+        \\<script defer src="/compare.js?v={asset_version}"></script>
         \\<script defer src="/vendor/hljs/all-languages.min.js"></script>
         \\<script defer src="/highlight/zig.js?v={asset_version}"></script>
         \\<script defer src="/highlight/solidity.js?v={asset_version}"></script>

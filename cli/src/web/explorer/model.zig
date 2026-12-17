@@ -58,11 +58,17 @@ pub const WorktreeRef = struct {
     path: []u8,
     value: []u8,
     label: []u8,
+    /// Checked-out branch, "detached" or "worktree": the part people scan for.
+    branch: []u8,
+    /// Path relative to the repository root when inside it, else the full path.
+    display_path: []u8,
 
     pub fn deinit(self: WorktreeRef, allocator: Allocator) void {
         allocator.free(self.path);
         allocator.free(self.value);
         allocator.free(self.label);
+        allocator.free(self.branch);
+        allocator.free(self.display_path);
     }
 };
 

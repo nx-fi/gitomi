@@ -228,6 +228,9 @@
   }
 
   function initBranchSwitcher(select) {
+    // The file sidebar's switcher is now a ref menu of links; only a plain
+    // <select> needs wiring here.
+    if (select.tagName !== "SELECT") return;
     if (select.dataset.branchSwitcherReady === "yes") return;
     select.dataset.branchSwitcherReady = "yes";
     select.addEventListener("change", () => {

@@ -158,7 +158,10 @@
   --markdown-table-row-odd: var(--panel);
   --markdown-table-row-even: var(--code-bg);
   --markdown-table-row-highlight: var(--table-row-highlight);
-  width: max-content;
+  /* Shrink to fit, then wrap cells: a long row reads better wrapped than
+     scrolled. The wrapper still scrolls a table with too many columns. */
+  width: auto;
+  max-width: 100%;
   min-width: min(100%, 520px);
   border-collapse: separate;
   border-spacing: 0;
@@ -173,6 +176,11 @@
   background: var(--markdown-table-row-odd);
   text-align: left;
   vertical-align: top;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.markdown-table td code {
+  overflow-wrap: anywhere;
 }
 .markdown-table tr > :last-child {
   border-right: 1px solid var(--border);

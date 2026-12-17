@@ -202,7 +202,7 @@ pub fn loadWorktreeRefs(allocator: Allocator, repo: Repo) ![]WorktreeRef {
     while (lines.next()) |raw_line| {
         const line = std.mem.trimEnd(u8, raw_line, "\r");
         if (line.len == 0) {
-            try appendParsedWorktreeRef(allocator, &worktrees, path, branch, detached, bare);
+            try appendParsedWorktreeRef(allocator, &worktrees, repo.root, path, branch, detached, bare);
             path = null;
             branch = null;
             detached = false;
@@ -219,7 +219,7 @@ pub fn loadWorktreeRefs(allocator: Allocator, repo: Repo) ![]WorktreeRef {
             bare = true;
         }
     }
-    try appendParsedWorktreeRef(allocator, &worktrees, path, branch, detached, bare);
+    try appendParsedWorktreeRef(allocator, &worktrees, repo.root, path, branch, detached, bare);
 
     std.mem.sort(WorktreeRef, worktrees.items, {}, struct {
         pub fn lessThan(_: void, a: WorktreeRef, b: WorktreeRef) bool {
@@ -233,6 +233,7 @@ pub fn loadWorktreeRefs(allocator: Allocator, repo: Repo) ![]WorktreeRef {
 pub fn appendParsedWorktreeRef(
     allocator: Allocator,
     worktrees: *std.ArrayList(WorktreeRef),
+    repo_root: []const u8,
     path_opt: ?[]const u8,
     branch_opt: ?[]const u8,
     detached: bool,
@@ -249,12 +250,36 @@ pub fn appendParsedWorktreeRef(
     const label_ref = branch_opt orelse if (detached) "detached" else "worktree";
     const label = try std.fmt.allocPrint(allocator, "{s} ({s})", .{ path, label_ref });
     errdefer allocator.free(label);
+    const branch = try allocator.dupe(u8, label_ref);
+    errdefer allocator.free(branch);
+    const display_path = try allocator.dupe(u8, worktreeDisplayPath(repo_root, path));
+    errdefer allocator.free(display_path);
 
     try worktrees.append(allocator, .{
         .path = path_owned,
         .value = value,
         .label = label,
+        .branch = branch,
+        .display_path = display_path,
     });
+}
+
+/// Worktrees usually live under the repository (".agent-worktrees/x"), so the
+/// absolute prefix they share says nothing; show what tells them apart.
+pub fn worktreeDisplayPath(repo_root: []const u8, path: []const u8) []const u8 {
+    const root = std.mem.trimEnd(u8, repo_root, "/");
+    if (std.mem.eql(u8, path, root)) return ".";
+    if (root.len != 0 and path.len > root.len + 1 and std.mem.startsWith(u8, path, root) and path[root.len] == '/') {
+        return path[root.len + 1 ..];
+    }
+    return path;
+}
+
+test "worktree display path is relative to the repository root" {
+    try std.testing.expectEqualStrings(".", worktreeDisplayPath("/r/mitos", "/r/mitos"));
+    try std.testing.expectEqualStrings(".agent-worktrees/a", worktreeDisplayPath("/r/mitos/", "/r/mitos/.agent-worktrees/a"));
+    try std.testing.expectEqualStrings("/r/mitos-b", worktreeDisplayPath("/r/mitos", "/r/mitos-b"));
+    try std.testing.expectEqualStrings("/elsewhere/x", worktreeDisplayPath("/r/mitos", "/elsewhere/x"));
 }
 
 pub fn worktreeBranchLabel(ref: []const u8) []const u8 {
@@ -1866,6 +1891,15 @@ pub fn targetPathQueryOwned(allocator: Allocator, target: []const u8) !PathQuery
     };
     allocator.free(query_path);
     return .{ .ok = path };
+}
+
+/// The ref a file page compares against, or null outside compare mode.
+pub fn targetCompareRefOwned(allocator: Allocator, repo: Repo, target: []const u8) !?[]u8 {
+    const value = (try queryValueOwned(allocator, target, "compare")) orelse return null;
+    defer allocator.free(value);
+    const trimmed = std.mem.trim(u8, value, " \t\r\n");
+    if (trimmed.len == 0 or trimmed[0] == '-') return null;
+    return try resolveBrowsableRefOwned(allocator, repo, trimmed);
 }
 
 pub fn targetViewOwned(allocator: Allocator, target: []const u8) ![]u8 {

@@ -123,6 +123,7 @@ const remoteTrackingBranchName = explorer_data.remoteTrackingBranchName;
 const isBranchShorthand = explorer_data.isBranchShorthand;
 const targetPathQueryOwned = explorer_data.targetPathQueryOwned;
 const targetViewOwned = explorer_data.targetViewOwned;
+const targetCompareRefOwned = explorer_data.targetCompareRefOwned;
 const childPath = explorer_data.childPath;
 const parentPath = explorer_data.parentPath;
 const baseName = explorer_data.baseName;
@@ -193,7 +194,9 @@ pub fn renderCodePage(allocator: Allocator, repo: Repo, target: []const u8) ![]u
     if (std.mem.eql(u8, kind, "blob")) {
         const view = try targetViewOwned(allocator, target);
         defer allocator.free(view);
-        return renderBlobPage(allocator, repo, ref, path, view);
+        const compare_ref = try targetCompareRefOwned(allocator, repo, target);
+        defer if (compare_ref) |value| allocator.free(value);
+        return renderBlobPage(allocator, repo, ref, path, view, compare_ref);
     }
     if (std.mem.eql(u8, kind, "tree")) {
         return renderTreePage(allocator, repo, ref, path, null);
@@ -497,7 +500,7 @@ fn renderTreePage(allocator: Allocator, repo: Repo, ref: []const u8, path: []con
     return buf.toOwnedSlice(allocator);
 }
 
-fn renderBlobPage(allocator: Allocator, repo: Repo, ref: []const u8, path: []const u8, view: []const u8) ![]u8 {
+fn renderBlobPage(allocator: Allocator, repo: Repo, ref: []const u8, path: []const u8, view: []const u8, compare_ref: ?[]const u8) ![]u8 {
     var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(allocator);
     var reference_resolver = shared.InternalReferenceResolver.init(allocator, repo);
@@ -525,8 +528,10 @@ fn renderBlobPage(allocator: Allocator, repo: Repo, ref: []const u8, path: []con
     defer if (summary_opt) |summary| summary.deinit(allocator);
     const text_content = if (content) |bytes| if (containsNul(bytes)) null else bytes else null;
     const sloc_counts = if (text_content) |bytes| source_stats.countBlob(path, bytes) else null;
-    const show_symbols_panel = text_content != null and media_kind == null and !render_markdown and !render_pdf_preview and code_symbols.hasProvider(path);
-    const show_markdown_outline = render_markdown;
+    // Side panels would squeeze two panes; a comparison uses the whole width.
+    const comparing = compare_ref != null;
+    const show_symbols_panel = !comparing and text_content != null and media_kind == null and !render_markdown and !render_pdf_preview and code_symbols.hasProvider(path);
+    const show_markdown_outline = !comparing and render_markdown;
     const symbol_items = if (text_content) |bytes|
         if (show_symbols_panel)
             try code_symbols.extract(allocator, path, bytes)
@@ -536,15 +541,37 @@ fn renderBlobPage(allocator: Allocator, repo: Repo, ref: []const u8, path: []con
         try allocator.alloc(code_symbols.Symbol, 0);
     defer code_symbols.free(allocator, symbol_items);
 
-    try appendCodeLayoutStartWithPanels(&buf, allocator, repo, ref, path, show_symbols_panel, show_markdown_outline);
+    const branches = try loadBranchRefs(allocator, repo);
+    defer freeBranchRefs(allocator, branches);
+    const worktrees = try loadWorktreeRefs(allocator, repo);
+    defer freeWorktreeRefs(allocator, worktrees);
+
+    try appendCodeLayoutStartWithPanels(&buf, allocator, repo, ref, path, show_symbols_panel, show_markdown_outline, .{
+        .path = path,
+        .view = view,
+        .other = compare_ref,
+        .side = .left,
+    }, .{ .branches = branches, .worktrees = worktrees });
 
     try appendCodePanelStart(&buf, allocator, repo, ref, path);
     try appendCodeBlameSwitch(&buf, allocator, ref, path, false);
-    if (preview_kind) |kind| try appendPreviewViewTabs(&buf, allocator, ref, path, kind, source_selected);
+    if (preview_kind) |kind| try appendPreviewViewTabs(&buf, allocator, ref, path, kind, source_selected, compare_ref);
     try appendBlobMetrics(&buf, allocator, size, text_content, sloc_counts);
     try appendCodeActionLink(&buf, allocator, "Raw", rawHref(ref, path), "icon-file-code");
     if (text_content != null) try appendCopyButton(&buf, allocator, ref, path);
     try appendCodeActionLink(&buf, allocator, "History", commitsHref(ref, path), "icon-history");
+    if (compare_ref == null) {
+        try appendRefMenu(&buf, allocator, ref, branches, worktrees, .{
+            .target = .{ .path = path, .view = view, .other = ref, .side = .right },
+            .extra_class = "code-compare-menu",
+            .aria_label = "Compare with",
+            .compare_button = true,
+        });
+    } else {
+        try appendTemplate(&buf, allocator,
+            \\<a class="button secondary code-action active code-compare-exit" href="{href}" title="Close the comparison" aria-label="Close the comparison"><span class="button-icon icon-compare" aria-hidden="true"></span><span class="button-label">Close compare</span></a>
+        , .{ .href = codeHrefWithView(ref, path, view) });
+    }
     if (show_symbols_panel) try appendSymbolsToggleButton(&buf, allocator);
     if (show_markdown_outline) try appendMarkdownOutlineToggleButton(&buf, allocator);
     try appendCodePanelToolbarEnd(&buf, allocator);
@@ -552,7 +579,11 @@ fn renderBlobPage(allocator: Allocator, repo: Repo, ref: []const u8, path: []con
     try appendCommitBar(&buf, allocator, &reference_resolver, summary_opt);
     try appendCodePanelHeadEnd(&buf, allocator);
     const permalink_ref = if (summary_opt) |summary| summary.full_hash else ref;
-    try appendBlobContent(&buf, allocator, ref, permalink_ref, path, preview_kind, media_kind, can_preview_media, can_preview_pdf, content, render_markdown, render_svg_preview, render_pdf_preview);
+    if (compare_ref) |other| {
+        try appendCompareSplit(&buf, allocator, repo, ref, other, path, view, branches, worktrees);
+    } else {
+        try appendBlobContent(&buf, allocator, ref, permalink_ref, path, preview_kind, media_kind, can_preview_media, can_preview_pdf, content, render_markdown, render_svg_preview, render_pdf_preview, true);
+    }
 
     try appendCodePanelEnd(&buf, allocator);
     try appendCodeLayoutEndWithPanels(&buf, allocator, show_symbols_panel, symbol_items, show_markdown_outline);
@@ -585,6 +616,8 @@ fn appendBlobContent(
     render_markdown: bool,
     render_svg_preview: bool,
     render_pdf_preview: bool,
+    /// The page's one document: it feeds the outline panel and owns the ids.
+    primary_document: bool,
 ) !void {
     if (render_pdf_preview) {
         if (can_preview_pdf) {
@@ -614,14 +647,107 @@ fn appendBlobContent(
     if (containsNul(bytes)) {
         try appendEmptyState(buf, allocator, "Binary file not displayed.", "This blob contains NUL bytes.");
     } else if (render_markdown) {
-        try appendTemplate(buf, allocator,
-            \\<div id="markdown-document" class="readme-body markdown-body markdown-preview" data-markdown-document data-markdown-outline="panel" data-markdown-line-numbers>
-        , .{});
+        if (primary_document) {
+            try appendTemplate(buf, allocator,
+                \\<div id="markdown-document" class="readme-body markdown-body markdown-preview" data-markdown-document data-markdown-outline="panel" data-markdown-line-numbers>
+            , .{});
+        } else {
+            try appendTemplate(buf, allocator,
+                \\<div class="readme-body markdown-body markdown-preview" data-markdown-line-numbers>
+            , .{});
+        }
         try appendRepositoryMarkdown(buf, allocator, ref, path, bytes);
         try appendTemplate(buf, allocator, "</div>", .{});
     } else {
         try appendBlobLines(buf, allocator, ref, permalink_ref, path, bytes);
     }
+}
+
+/// Two versions of one file side by side, each in its own scroller. Unlike the
+/// merge and diff views nothing is interleaved: each side reads as the file.
+fn appendCompareSplit(
+    buf: *std.ArrayList(u8),
+    allocator: Allocator,
+    repo: Repo,
+    ref: []const u8,
+    other: []const u8,
+    path: []const u8,
+    view: []const u8,
+    branches: []const BranchRef,
+    worktrees: []const WorktreeRef,
+) !void {
+    try appendTemplate(buf, allocator,
+        \\<div class="compare-split" data-compare-split>
+        \\  <div class="compare-bar">
+        \\    <div class="compare-bar-side">
+    , .{});
+    try appendRefMenu(buf, allocator, ref, branches, worktrees, .{
+        .target = .{ .path = path, .view = view, .other = other, .side = .left },
+        .extra_class = "compare-ref-menu",
+        .aria_label = "Left side",
+    });
+    try appendTemplate(buf, allocator,
+        \\      <a class="button secondary compare-swap" href="{swap_href}" title="Swap sides" aria-label="Swap sides"><span class="button-icon icon-swap" aria-hidden="true"></span></a>
+        \\    </div>
+        \\    <div class="compare-bar-side">
+    , .{ .swap_href = Href{ .code = .{ .ref = other, .path = path, .view = if (view.len == 0) null else view, .compare = ref } } });
+    try appendRefMenu(buf, allocator, other, branches, worktrees, .{
+        .target = .{ .path = path, .view = view, .other = ref, .side = .right },
+        .extra_class = "compare-ref-menu",
+        .aria_label = "Right side",
+    });
+    try appendTemplate(buf, allocator,
+        \\      <span class="compare-options">
+        \\        <label class="compare-toggle" title="Keep matching parts of both sides level while scrolling"><input type="checkbox" data-compare-sync checked><span>Sync scroll</span></label>
+        \\        <label class="compare-toggle" title="Mark blocks and lines with no identical counterpart on the other side"><input type="checkbox" data-compare-marks checked><span>Mark changes</span></label>
+        \\      </span>
+        \\    </div>
+        \\  </div>
+        \\  <div class="compare-panes" data-compare-panes>
+        \\    <div class="compare-pane" data-compare-pane="left">
+    , .{});
+    try appendComparePaneContent(buf, allocator, repo, ref, path, view);
+    try appendTemplate(buf, allocator,
+        \\    </div>
+        \\    <div class="compare-divider" data-compare-divider role="separator" aria-orientation="vertical" aria-label="Resize sides" tabindex="0"></div>
+        \\    <div class="compare-pane" data-compare-pane="right">
+    , .{});
+    try appendComparePaneContent(buf, allocator, repo, other, path, view);
+    try appendTemplate(buf, allocator,
+        \\    </div>
+        \\  </div>
+        \\</div>
+    , .{});
+}
+
+fn appendComparePaneContent(buf: *std.ArrayList(u8), allocator: Allocator, repo: Repo, ref: []const u8, path: []const u8, view: []const u8) !void {
+    const kind_owned = try browseObjectType(allocator, repo, ref, path);
+    defer if (kind_owned) |kind| allocator.free(kind);
+    const is_blob = if (kind_owned) |kind| std.mem.eql(u8, kind, "blob") else false;
+    if (!is_blob) {
+        try appendTemplate(buf, allocator,
+            \\<div class="empty compare-missing"><strong>Not on this side.</strong><p><code>{path}</code> does not exist on <code>{ref}</code>.</p></div>
+        , .{ .path = path, .ref = ref });
+        return;
+    }
+
+    const size = try browseBlobSize(allocator, repo, ref, path);
+    const media_kind = mediaKindForPath(path);
+    const preview_kind = previewKindForPath(path);
+    const source_selected = if (preview_kind) |kind| kind != .pdf and sourceViewSelected(view) else true;
+    const render_markdown = if (preview_kind) |kind| kind == .markdown and !source_selected else false;
+    const render_svg_preview = if (preview_kind) |kind| kind == .svg and !source_selected else false;
+    const render_pdf_preview = if (preview_kind) |kind| kind == .pdf else false;
+    const can_preview_media = media_kind != null and (size == null or size.? <= max_raw_blob_bytes);
+    const can_preview_pdf = render_pdf_preview and (size == null or size.? <= max_raw_blob_bytes);
+    const can_display_source = size != null and size.? <= max_blob_display_bytes;
+    const should_load_content = can_display_source and !render_pdf_preview and (media_kind == null or preview_kind != null or !can_preview_media);
+    const content = if (should_load_content)
+        try loadBlobBytes(allocator, repo, ref, path, max_blob_display_bytes + 1)
+    else
+        null;
+    defer if (content) |bytes| allocator.free(bytes);
+    try appendBlobContent(buf, allocator, ref, ref, path, preview_kind, media_kind, can_preview_media, can_preview_pdf, content, render_markdown, render_svg_preview, render_pdf_preview, false);
 }
 
 fn appendPreviewViewTabs(
@@ -631,6 +757,7 @@ fn appendPreviewViewTabs(
     path: []const u8,
     kind: BlobPreviewKind,
     source_selected: bool,
+    compare_ref: ?[]const u8,
 ) !void {
     try appendTemplate(buf, allocator,
         \\<nav class="view-tabs" aria-label="{aria_label}"><a{preview_class} href="{preview_href}">Preview</a><a{source_class} href="{source_href}">{source_label}</a></nav>
@@ -641,10 +768,10 @@ fn appendPreviewViewTabs(
             .svg => "SVG view",
         },
         .preview_class = shared.classAttr("", &.{shared.class("active", !source_selected)}),
-        .preview_href = codeHrefWithView(ref, path, "preview"),
+        .preview_href = Href{ .code = .{ .ref = ref, .path = path, .view = "preview", .compare = compare_ref } },
         .source_class = shared.classAttr("", &.{shared.class("active", source_selected)}),
         .source_href = switch (kind) {
-            .markdown, .svg => codeHrefWithView(ref, path, "raw"),
+            .markdown, .svg => Href{ .code = .{ .ref = ref, .path = path, .view = "raw", .compare = compare_ref } },
             .pdf => rawHref(ref, path),
         },
         .source_label = switch (kind) {
@@ -774,7 +901,7 @@ fn appendCodeLayoutStartWithSymbols(
     active_path: []const u8,
     has_symbols: bool,
 ) !void {
-    try appendCodeLayoutStartWithPanels(buf, allocator, repo, ref, active_path, has_symbols, false);
+    try appendCodeLayoutStartWithPanels(buf, allocator, repo, ref, active_path, has_symbols, false, .{ .path = active_path }, null);
 }
 
 fn appendCodeLayoutStartWithPanels(
@@ -785,6 +912,8 @@ fn appendCodeLayoutStartWithPanels(
     active_path: []const u8,
     has_symbols: bool,
     has_markdown_outline: bool,
+    sidebar_target: RefMenuTarget,
+    sidebar_refs: ?RefLists,
 ) !void {
     try appendTemplate(buf, allocator,
         \\<div{class_attr}>
@@ -796,7 +925,7 @@ fn appendCodeLayoutStartWithPanels(
         }),
     });
     if (active_path.len != 0) {
-        try appendTreeSidebar(buf, allocator, repo, ref, active_path);
+        try appendTreeSidebar(buf, allocator, repo, ref, active_path, sidebar_target, sidebar_refs);
     }
     try appendTemplate(buf, allocator,
         \\<div class="code-main">
@@ -930,23 +1059,34 @@ fn appendCodeSymbolRow(buf: *std.ArrayList(u8), allocator: Allocator, symbol: co
     });
 }
 
-fn appendTreeSidebar(buf: *std.ArrayList(u8), allocator: Allocator, repo: Repo, ref: []const u8, active_path: []const u8) !void {
+/// Branches and worktrees a page already loaded, so the sidebar need not run
+/// git for them again.
+const RefLists = struct {
+    branches: []const BranchRef,
+    worktrees: []const WorktreeRef,
+};
+
+fn appendTreeSidebar(buf: *std.ArrayList(u8), allocator: Allocator, repo: Repo, ref: []const u8, active_path: []const u8, target: RefMenuTarget, preloaded: ?RefLists) !void {
     const entries_opt = try loadTreeNavEntries(allocator, repo, ref);
     defer if (entries_opt) |entries| freeTreeNavEntries(allocator, entries);
-    const branches = try loadBranchRefs(allocator, repo);
-    defer freeBranchRefs(allocator, branches);
-    const worktrees = try loadWorktreeRefs(allocator, repo);
-    defer freeWorktreeRefs(allocator, worktrees);
+    const owned_branches = if (preloaded == null) try loadBranchRefs(allocator, repo) else null;
+    defer if (owned_branches) |items| freeBranchRefs(allocator, items);
+    const owned_worktrees = if (preloaded == null) try loadWorktreeRefs(allocator, repo) else null;
+    defer if (owned_worktrees) |items| freeWorktreeRefs(allocator, items);
+    const branches: []const BranchRef = if (preloaded) |lists| lists.branches else owned_branches.?;
+    const worktrees: []const WorktreeRef = if (preloaded) |lists| lists.worktrees else owned_worktrees.?;
 
     try appendTemplate(buf, allocator,
         \\<aside class="panel tree-sidebar" data-tree-sidebar>
         \\  <div class="tree-sidebar-head"><span class="tree-sidebar-title">Files</span><button class="tree-icon-button tree-collapse-button" type="button" data-tree-collapse aria-label="Collapse files panel" title="Collapse files panel"></button></div>
         \\  <div class="tree-sidebar-controls">
-        \\    <label class="tree-branch-label"><span>Branch</span><select class="tree-branch-select" data-branch-switcher data-active-path="{active_path}">
-    , .{ .active_path = active_path });
-    try appendBranchOptions(buf, allocator, branches, worktrees, ref);
+    , .{});
+    try appendRefMenu(buf, allocator, ref, branches, worktrees, .{
+        .target = target,
+        .extra_class = "tree-ref-menu",
+        .attrs = " data-branch-switcher",
+    });
     try appendTemplate(buf, allocator,
-        \\    </select></label>
         \\    <div class="tree-search-wrap"><label class="tree-search-label"><span>File search</span><input class="tree-search-input" type="search" data-tree-search placeholder="Go to file" autocomplete="off" spellcheck="false"></label></div>
         \\  </div>
         \\  <nav class="tree-nav" data-tree-nav>
@@ -969,114 +1109,197 @@ fn appendTreeSidebar(buf: *std.ArrayList(u8), allocator: Allocator, repo: Repo, 
     , .{});
 }
 
-fn appendBranchOptions(buf: *std.ArrayList(u8), allocator: Allocator, branches: []const BranchRef, worktrees: []const WorktreeRef, selected_ref: []const u8) !void {
-    var found_selected = false;
-    for (branches) |branch| {
-        const selected = std.mem.eql(u8, branch.name, selected_ref);
-        found_selected = found_selected or selected;
-        if (branch.scope == .unstaged) {
-            try appendTemplate(buf, allocator,
-                \\<option value="{name}"{selected_attr}>{name}</option>
-            , .{
-                .name = branch.name,
-                .selected_attr = shared.trustedHtml(if (selected) " selected" else ""),
-            });
-        } else {
-            try appendTemplate(buf, allocator,
-                \\<option value="{name}"{selected_attr}>{name} ({scope})</option>
-            , .{
-                .name = branch.name,
-                .scope = branchScopeLabel(branch.scope),
-                .selected_attr = shared.trustedHtml(if (selected) " selected" else ""),
-            });
-        }
-    }
-    if (worktrees.len != 0) {
-        try appendTemplate(buf, allocator,
-            \\<option disabled>-------- Worktrees --------</option>
-        , .{});
-        for (worktrees) |worktree| {
-            const selected = std.mem.eql(u8, worktree.value, selected_ref);
-            found_selected = found_selected or selected;
-            try appendTemplate(buf, allocator,
-                \\<option value="{value}"{selected_attr}>{label}</option>
-            , .{
-                .value = worktree.value,
-                .label = worktree.label,
-                .selected_attr = shared.trustedHtml(if (selected) " selected" else ""),
-            });
-        }
-    }
-    if (!found_selected) {
-        try appendTemplate(buf, allocator,
-            \\<option value="{name}" selected>{name} (selected ref)</option>
-        , .{ .name = selected_ref });
-    }
-}
+const RefMenuSide = enum { left, right };
 
-fn appendRootBranchMenu(buf: *std.ArrayList(u8), allocator: Allocator, ref: []const u8, branches: []const BranchRef, worktrees: []const WorktreeRef) !void {
+/// Where a ref menu's items lead: the page being viewed, with one ref changed.
+const RefMenuTarget = struct {
+    path: []const u8 = "",
+    view: []const u8 = "",
+    /// In compare mode, the ref the menu does not change, and which side the
+    /// menu's own ref is on.
+    other: ?[]const u8 = null,
+    side: RefMenuSide = .left,
+
+    fn href(self: RefMenuTarget, value: []const u8) Href {
+        const view: ?[]const u8 = if (self.view.len == 0) null else self.view;
+        const other = self.other orelse return .{ .code = .{ .ref = value, .path = self.path, .view = view } };
+        return switch (self.side) {
+            .left => .{ .code = .{ .ref = value, .path = self.path, .view = view, .compare = other } },
+            .right => .{ .code = .{ .ref = other, .path = self.path, .view = view, .compare = value } },
+        };
+    }
+};
+
+const RefMenuOptions = struct {
+    target: RefMenuTarget = .{},
+    extra_class: []const u8 = "",
+    aria_label: []const u8 = "Branch",
+    /// Trusted attributes added to the menu element.
+    attrs: []const u8 = "",
+    /// Show a "Compare" button in place of the current ref.
+    compare_button: bool = false,
+};
+
+fn appendRefMenu(
+    buf: *std.ArrayList(u8),
+    allocator: Allocator,
+    ref: []const u8,
+    branches: []const BranchRef,
+    worktrees: []const WorktreeRef,
+    options: RefMenuOptions,
+) !void {
     try appendTemplate(buf, allocator,
-        \\    <details class="root-branch-select-wrap root-branch-menu" data-popover-menu>
-        \\      <summary class="root-branch-summary" aria-label="Branch">
-        \\        <span class="button-icon icon-branch" aria-hidden="true"></span>
-        \\        <span class="root-branch-current">
-    , .{});
-    try appendRootBranchMenuLabel(buf, allocator, ref, branches, worktrees);
+        \\    <details class="root-branch-select-wrap root-branch-menu {extra_class}" data-popover-menu data-ref-menu{attrs}>
+        \\      <summary class="root-branch-summary" aria-label="{aria_label}"
+    , .{
+        .extra_class = options.extra_class,
+        .attrs = shared.trustedHtml(options.attrs),
+        .aria_label = options.aria_label,
+    });
+    if (options.compare_button) {
+        try appendTemplate(buf, allocator,
+            \\ title="Compare this file with another branch or worktree">
+            \\        <span class="button-icon icon-compare" aria-hidden="true"></span>
+            \\        <span class="root-branch-current"><span class="root-branch-name">Compare</span></span>
+        , .{});
+    } else {
+        if (findWorktreeRef(worktrees, ref)) |worktree| {
+            try appendTemplate(buf, allocator, " title=\"{path}\">", .{ .path = worktree.path });
+        } else {
+            try appendTemplate(buf, allocator, " title=\"{ref}\">", .{ .ref = ref });
+        }
+        try appendTemplate(buf, allocator,
+            \\        <span class="button-icon icon-branch" aria-hidden="true"></span>
+            \\        <span class="root-branch-current">
+        , .{});
+        try appendRefMenuCurrentLabel(buf, allocator, ref, branches, worktrees);
+        try appendTemplate(buf, allocator, "</span>", .{});
+    }
     try appendTemplate(buf, allocator,
-        \\        </span>
         \\        <span class="root-caret" aria-hidden="true"></span>
         \\      </summary>
-        \\      <div class="root-branch-popover" role="menu" aria-label="Branches">
+        \\      <div class="root-branch-popover" role="menu" aria-label="Branches and worktrees">
+        \\        <label class="ref-menu-search"><span class="button-icon icon-search" aria-hidden="true"></span><input type="search" data-ref-menu-filter placeholder="Find a branch or worktree" aria-label="Find a branch or worktree" autocomplete="off" spellcheck="false"></label>
+        \\        <div class="ref-menu-list" data-ref-menu-list>
     , .{});
 
     var found_selected = false;
+    if (branches.len != 0) {
+        try appendTemplate(buf, allocator,
+            \\        <div class="root-branch-group-label" data-ref-menu-group>Branches</div>
+        , .{});
+    }
     for (branches) |branch| {
         const selected = std.mem.eql(u8, branch.name, ref);
         found_selected = found_selected or selected;
-        try appendRootBranchMenuItem(buf, allocator, branch.name, branch.name, if (branch.scope == .unstaged) null else branchScopeLabel(branch.scope), selected);
+        try appendRefMenuItem(buf, allocator, options.target.href(branch.name), .{
+            .name = branch.name,
+            .scope = if (branch.scope == .unstaged) null else branchScopeLabel(branch.scope),
+            .title = branch.name,
+            .search = branch.name,
+            .selected = selected,
+        });
     }
     if (worktrees.len != 0) {
         try appendTemplate(buf, allocator,
-            \\        <div class="root-branch-group-label">Worktrees</div>
+            \\        <div class="root-branch-group-label" data-ref-menu-group>Worktrees</div>
         , .{});
         for (worktrees) |worktree| {
             const selected = std.mem.eql(u8, worktree.value, ref);
             found_selected = found_selected or selected;
-            try appendRootBranchMenuItem(buf, allocator, worktree.value, worktree.label, null, selected);
+            try appendRefMenuItem(buf, allocator, options.target.href(worktree.value), .{
+                .name = worktreeNameLabel(worktree),
+                .scope = worktreeScopeLabel(worktree),
+                .detail = worktreeDetailLabel(worktree),
+                .title = worktree.path,
+                .search = worktree.display_path,
+                .selected = selected,
+            });
         }
     }
-    if (!found_selected) {
-        try appendRootBranchMenuItem(buf, allocator, ref, ref, "selected ref", true);
+    if (!found_selected and !options.compare_button) {
+        try appendRefMenuItem(buf, allocator, options.target.href(ref), .{
+            .name = ref,
+            .scope = "selected ref",
+            .title = ref,
+            .search = ref,
+            .selected = true,
+        });
     }
     try appendTemplate(buf, allocator,
+        \\        </div>
+        \\        <p class="ref-menu-empty" data-ref-menu-empty hidden>No matching branches or worktrees.</p>
         \\      </div>
         \\    </details>
     , .{});
 }
 
-fn appendRootBranchMenuLabel(buf: *std.ArrayList(u8), allocator: Allocator, ref: []const u8, branches: []const BranchRef, worktrees: []const WorktreeRef) !void {
+fn findWorktreeRef(worktrees: []const WorktreeRef, ref: []const u8) ?WorktreeRef {
+    for (worktrees) |worktree| {
+        if (std.mem.eql(u8, worktree.value, ref)) return worktree;
+    }
+    return null;
+}
+
+fn worktreeHasBranch(worktree: WorktreeRef) bool {
+    return !std.mem.eql(u8, worktree.branch, "detached") and !std.mem.eql(u8, worktree.branch, "worktree");
+}
+
+/// The checked-out branch, or for a detached worktree its folder name.
+fn worktreeNameLabel(worktree: WorktreeRef) []const u8 {
+    if (worktreeHasBranch(worktree)) return worktree.branch;
+    return std.fs.path.basename(worktree.path);
+}
+
+fn worktreeScopeLabel(worktree: WorktreeRef) ?[]const u8 {
+    return if (worktreeHasBranch(worktree)) null else worktree.branch;
+}
+
+fn worktreeDetailLabel(worktree: WorktreeRef) []const u8 {
+    return if (std.mem.eql(u8, worktree.display_path, ".")) "repository root" else worktree.display_path;
+}
+
+fn appendRefMenuCurrentLabel(buf: *std.ArrayList(u8), allocator: Allocator, ref: []const u8, branches: []const BranchRef, worktrees: []const WorktreeRef) !void {
     for (branches) |branch| {
         if (!std.mem.eql(u8, branch.name, ref)) continue;
         try appendRootBranchLabelParts(buf, allocator, branch.name, if (branch.scope == .unstaged) null else branchScopeLabel(branch.scope));
         return;
     }
-    for (worktrees) |worktree| {
-        if (!std.mem.eql(u8, worktree.value, ref)) continue;
-        try appendRootBranchLabelParts(buf, allocator, worktree.label, null);
+    if (findWorktreeRef(worktrees, ref)) |worktree| {
+        try appendRootBranchLabelParts(buf, allocator, worktreeNameLabel(worktree), worktreeScopeLabel(worktree) orelse "worktree");
         return;
     }
     try appendRootBranchLabelParts(buf, allocator, ref, "selected ref");
 }
 
-fn appendRootBranchMenuItem(buf: *std.ArrayList(u8), allocator: Allocator, value: []const u8, label: []const u8, scope: ?[]const u8, selected: bool) !void {
+const RefMenuItem = struct {
+    name: []const u8,
+    scope: ?[]const u8 = null,
+    detail: ?[]const u8 = null,
+    title: []const u8,
+    /// Extra text the filter matches besides the name.
+    search: []const u8,
+    selected: bool,
+};
+
+fn appendRefMenuItem(buf: *std.ArrayList(u8), allocator: Allocator, href: Href, item: RefMenuItem) !void {
     try appendTemplate(buf, allocator,
-        \\        <a class="{classes}" href="{href}" role="menuitem"{current_attr}><span class="root-branch-check" aria-hidden="true"></span><span class="root-branch-option-label">
+        \\        <a class="{classes}" href="{href}" role="menuitem" title="{title}" data-ref-menu-item data-ref-name="{name}" data-ref-search="{search}"{current_attr}><span class="root-branch-check" aria-hidden="true"></span><span class="ref-menu-text"><span class="root-branch-option-label">
     , .{
-        .classes = shared.classes("root-branch-option", &.{shared.class("active", selected)}),
-        .href = codeHref(value, ""),
-        .current_attr = shared.trustedHtml(if (selected) " aria-current=\"page\"" else ""),
+        .classes = shared.classes("root-branch-option", &.{shared.class("active", item.selected)}),
+        .href = href,
+        .title = item.title,
+        .name = item.name,
+        .search = item.search,
+        .current_attr = shared.trustedHtml(if (item.selected) " aria-current=\"page\"" else ""),
     });
-    try appendRootBranchLabelParts(buf, allocator, label, scope);
+    try appendRootBranchLabelParts(buf, allocator, item.name, item.scope);
+    try appendTemplate(buf, allocator, "</span>", .{});
+    if (item.detail) |detail| {
+        try appendTemplate(buf, allocator,
+            \\<span class="ref-menu-detail">{detail}</span>
+        , .{ .detail = detail });
+    }
     try appendTemplate(buf, allocator, "</span></a>\n", .{});
 }
 
@@ -1237,7 +1460,7 @@ fn appendRootCodeToolbarRefsFallback(buf: *std.ArrayList(u8), allocator: Allocat
         \\      </summary>
         \\      <div class="root-branch-popover" role="menu" aria-label="Branches">
     , .{});
-    try appendRootBranchMenuItem(buf, allocator, ref, ref, "selected ref", true);
+    try appendRefMenuItem(buf, allocator, codeHref(ref, ""), .{ .name = ref, .scope = "selected ref", .title = ref, .search = ref, .selected = true });
     try appendTemplate(buf, allocator,
         \\      </div>
         \\    </details>
@@ -1260,7 +1483,7 @@ fn appendRootCodeToolbarRefs(
     try appendTemplate(buf, allocator,
         \\  <div class="root-code-toolbar-left">
     , .{});
-    try appendRootBranchMenu(buf, allocator, ref, branches, worktrees);
+    try appendRefMenu(buf, allocator, ref, branches, worktrees, .{});
     try appendTemplate(buf, allocator,
         \\    <a class="root-ref-link" href="/refs?type=branches"><span class="button-icon icon-branch" aria-hidden="true"></span><strong>{branch_count}</strong> {branch_label}</a>
         \\    <a class="root-ref-link" href="/refs?type=tags"><span class="button-icon icon-tag" aria-hidden="true"></span><strong>{tag_count}</strong> {tag_label}</a>
@@ -2718,7 +2941,7 @@ test "web explorer renders SVG preview source tabs" {
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(std.testing.allocator);
 
-    try appendPreviewViewTabs(&buf, std.testing.allocator, "HEAD", "assets/logo.svg", .svg, false);
+    try appendPreviewViewTabs(&buf, std.testing.allocator, "HEAD", "assets/logo.svg", .svg, false, null);
 
     try std.testing.expect(std.mem.indexOf(u8, buf.items, "aria-label=\"SVG view\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, buf.items, ">Preview</a>") != null);
@@ -2726,11 +2949,21 @@ test "web explorer renders SVG preview source tabs" {
     try std.testing.expect(std.mem.indexOf(u8, buf.items, "view=raw") != null);
 }
 
+test "web explorer keeps the compare ref on markdown view tabs" {
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(std.testing.allocator);
+
+    try appendPreviewViewTabs(&buf, std.testing.allocator, "main", "README.md", .markdown, false, "feature");
+
+    try std.testing.expect(std.mem.indexOf(u8, buf.items, "/code?ref=main&amp;path=README.md&amp;view=preview&amp;compare=feature") != null);
+    try std.testing.expect(std.mem.indexOf(u8, buf.items, "/code?ref=main&amp;path=README.md&amp;view=raw&amp;compare=feature") != null);
+}
+
 test "web explorer renders PDF preview raw tabs" {
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(std.testing.allocator);
 
-    try appendPreviewViewTabs(&buf, std.testing.allocator, "HEAD", "docs/spec.pdf", .pdf, false);
+    try appendPreviewViewTabs(&buf, std.testing.allocator, "HEAD", "docs/spec.pdf", .pdf, false, null);
 
     try std.testing.expect(std.mem.indexOf(u8, buf.items, "aria-label=\"PDF view\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, buf.items, ">Preview</a>") != null);
@@ -2839,12 +3072,33 @@ test "web explorer labels branch dropdown options by scope" {
 
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(std.testing.allocator);
-    try appendBranchOptions(&buf, std.testing.allocator, &branches, &.{}, "main");
+    try appendRefMenu(&buf, std.testing.allocator, "main", &branches, &.{}, .{});
 
-    try std.testing.expect(std.mem.indexOf(u8, buf.items, ">working tree</option>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, buf.items, ">working tree (working tree)</option>") == null);
-    try std.testing.expect(std.mem.indexOf(u8, buf.items, ">main (local)</option>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, buf.items, ">origin/main (remote)</option>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, buf.items, "data-ref-menu-filter") != null);
+    try std.testing.expect(std.mem.indexOf(u8, buf.items, "<span class=\"root-branch-name\">working tree</span></span>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, buf.items, "<span class=\"root-branch-name\">main</span><span class=\"root-branch-scope\">local</span>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, buf.items, "<span class=\"root-branch-name\">origin/main</span><span class=\"root-branch-scope\">remote</span>") != null);
+}
+
+test "web explorer ref menu shows worktrees by branch and keeps the compare ref" {
+    const allocator = std.testing.allocator;
+    var worktrees: std.ArrayList(WorktreeRef) = .empty;
+    defer {
+        for (worktrees.items) |worktree| worktree.deinit(allocator);
+        worktrees.deinit(allocator);
+    }
+    try explorer_data.appendParsedWorktreeRef(allocator, &worktrees, "/r/mitos", "/r/mitos/.agent-worktrees/kernel", "agent/kernel-machines", false, false);
+
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(allocator);
+    try appendRefMenu(&buf, allocator, "main", &.{}, worktrees.items, .{
+        .target = .{ .path = "spec/a.md", .other = "main", .side = .right },
+    });
+
+    try std.testing.expect(std.mem.indexOf(u8, buf.items, "<span class=\"root-branch-name\">agent/kernel-machines</span>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, buf.items, "<span class=\"ref-menu-detail\">.agent-worktrees/kernel</span>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, buf.items, "title=\"/r/mitos/.agent-worktrees/kernel\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, buf.items, "href=\"/code?ref=main&amp;path=spec/a.md&amp;compare=worktree%3A/r/mitos/.agent-worktrees/kernel\"") != null);
 }
 
 test "web explorer parses remote-tracking branch names" {
