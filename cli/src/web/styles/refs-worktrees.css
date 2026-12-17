@@ -230,7 +230,7 @@
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
-.worktrees-summary span {
+.worktrees-summary > span {
   display: inline-flex;
   align-items: center;
   min-height: 28px;
@@ -425,4 +425,57 @@ thead th {
 }
 tbody tr:hover {
   background: var(--table-row-highlight);
+}
+
+/* Search box on the refs and worktrees lists. */
+.list-search {
+  display: flex;
+  margin-left: auto;
+}
+.list-search-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: min(300px, 100%);
+  min-height: 34px;
+  padding: 0 10px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.list-search-field:focus-within {
+  border-color: color-mix(in oklch, var(--brand) 60%, var(--border));
+}
+.list-search-field input[type="search"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  outline: none;
+  font: 500 13px/1.2 var(--font-ui);
+}
+.refs-filter-bar {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.worktrees-summary .worktrees-search {
+  margin-left: auto;
+  padding: 0 10px;
+  font-weight: 500;
+  border-radius: var(--radius-md);
+}
+.worktrees-table tbody > tr[hidden],
+.list-search-empty[hidden] {
+  display: none;
+}
+.list-search-empty {
+  margin: 0;
+  padding: 18px 16px;
+  color: var(--muted);
+  text-align: center;
 }

@@ -650,6 +650,11 @@
     const select = document.querySelector("[data-branch-switcher]");
     if (!select) return;
     closeLineMenu();
+    if (select.tagName === "DETAILS") {
+      // A ref menu: opening it focuses its filter box.
+      select.open = true;
+      return;
+    }
     select.focus();
     select.classList.add("branch-switcher-pulse");
     window.setTimeout(function () {

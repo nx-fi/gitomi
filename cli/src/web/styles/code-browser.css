@@ -1512,7 +1512,7 @@ a.root-file-commit:hover,
 .code-panel-head {
   position: sticky;
   top: var(--sticky-top);
-  z-index: 6;
+  z-index: 7;
   overflow: hidden;
   background: var(--panel);
   border-radius: var(--radius-md) var(--radius-md) 0 0;
@@ -1729,6 +1729,12 @@ a.root-file-commit:hover,
 }
 .icon-blame {
   --button-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-linecap='round' stroke-linejoin='round' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M12 3v6M12 15v6M3 12h6M15 12h6'/%3E%3C/g%3E%3C/svg%3E");
+}
+.icon-compare {
+  --button-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-linecap='round' stroke-linejoin='round' stroke-width='2'%3E%3Crect x='3' y='4' width='18' height='16' rx='2'/%3E%3Cpath d='M12 4v16'/%3E%3Cpath d='M6 9h3M6 13h3M15 9h3M15 13h3'/%3E%3C/g%3E%3C/svg%3E");
+}
+.icon-swap {
+  --button-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-linecap='round' stroke-linejoin='round' stroke-width='2'%3E%3Cpath d='M4 8h15l-4-4M20 16H5l4 4'/%3E%3C/g%3E%3C/svg%3E");
 }
 .icon-history {
   --button-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-linecap='round' stroke-linejoin='round' stroke-width='2'%3E%3Cpath d='M3 12a9 9 0 1 0 3-6.7L3 8'/%3E%3Cpath d='M3 3v5h5M12 7v5l3 2'/%3E%3C/g%3E%3C/svg%3E");
@@ -2507,8 +2513,10 @@ a.root-file-commit:hover,
   position: relative;
   padding: 28px clamp(32px, 7vw, 96px) 40px clamp(108px, 9vw, 152px);
 }
-.markdown-preview[data-markdown-line-numbers] > :where(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote) {
-  max-width: 120ch;
+/* One reading measure for every block, tables and code included, so a wide
+   window does not stretch some blocks while text stays narrow. */
+.markdown-preview[data-markdown-line-numbers] > * {
+  max-width: var(--markdown-measure, 120ch);
 }
 .markdown-preview[data-markdown-line-numbers] > .markdown-source-line {
   position: relative;
@@ -2560,4 +2568,278 @@ a.root-file-commit:hover,
 .view-tabs a:hover {
   color: var(--text);
   text-decoration: none;
+}
+
+/* Branch and worktree menu: filter box, grouped list, wrapping names. */
+.code-panel-head:has(.root-branch-menu[open]),
+.tree-sidebar:has(.root-branch-menu[open]) {
+  /* Let an open menu hang out of its panel instead of scrolling the panel. */
+  overflow: visible;
+}
+.tree-sidebar:has(.root-branch-menu[open]) {
+  z-index: 20;
+}
+.root-branch-menu .root-branch-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: max(100%, 300px);
+  max-width: min(520px, calc(100vw - 32px));
+  max-height: min(480px, calc(100vh - 140px));
+  padding: 0;
+  overflow: hidden;
+}
+.ref-menu-search {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  margin: 6px 6px 0;
+  padding: 0 10px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.ref-menu-search:focus-within {
+  border-color: color-mix(in oklch, var(--brand) 60%, var(--border));
+}
+.ref-menu-search input[type="search"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  outline: none;
+  font: 500 13px/1.2 var(--font-ui);
+}
+.ref-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.ref-menu-list > * {
+  flex: none;
+}
+.ref-menu-list > .root-branch-group-label:first-child {
+  margin-top: 0;
+  padding-top: 4px;
+  border-top: 0;
+}
+.root-branch-option[hidden],
+.root-branch-group-label[hidden],
+.ref-menu-empty[hidden] {
+  display: none;
+}
+.root-branch-menu .root-branch-option {
+  align-items: start;
+  min-height: 34px;
+  padding: 8px 10px;
+}
+.root-branch-menu .root-branch-check {
+  margin-top: 1px;
+}
+.root-branch-option .root-branch-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ref-menu-text {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.ref-menu-detail {
+  color: var(--muted);
+  font: 500 11.5px/1.3 var(--mono);
+  overflow-wrap: anywhere;
+}
+.root-branch-option.is-focused {
+  background: var(--dropdown-hover-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--brand) 55%, transparent);
+}
+.ref-menu-empty {
+  margin: 0;
+  padding: 6px 16px 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.tree-ref-menu.root-branch-select-wrap {
+  flex: none;
+  width: 100%;
+  max-width: none;
+  min-height: 34px;
+  border-radius: var(--radius-md);
+}
+.tree-ref-menu .root-branch-summary {
+  min-height: 34px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.tree-ref-menu .root-branch-popover {
+  z-index: 40;
+}
+.code-compare-menu.root-branch-select-wrap {
+  flex: none;
+  min-height: 34px;
+  border-radius: var(--radius-md);
+}
+.code-compare-menu .root-branch-summary {
+  min-height: 34px;
+  font: 600 13px/1.2 var(--font-ui);
+}
+.code-compare-menu .root-branch-popover {
+  right: 0;
+  left: auto;
+}
+
+/* File compare: two scrollers side by side under one bar. */
+.compare-split {
+  --compare-left: 50%;
+  scroll-margin-top: calc(var(--sticky-top) + var(--compare-head, 0px));
+  border-top: 1px solid var(--border);
+}
+.compare-bar {
+  position: sticky;
+  top: calc(var(--sticky-top) + var(--compare-head, 0px));
+  z-index: 6;
+  display: grid;
+  grid-template-columns: var(--compare-left) minmax(0, 1fr);
+  background: var(--panel-strong);
+  border-bottom: 1px solid var(--border);
+}
+.compare-bar-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+}
+.compare-bar-side + .compare-bar-side {
+  border-left: 1px solid var(--border);
+}
+.compare-ref-menu.root-branch-select-wrap {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 34px;
+  border-radius: var(--radius-md);
+}
+.compare-ref-menu .root-branch-summary {
+  min-height: 34px;
+  font-size: 13px;
+}
+.compare-bar-side:last-child .compare-ref-menu .root-branch-popover {
+  right: auto;
+}
+.compare-swap.button {
+  flex: none;
+  min-height: 34px;
+  margin-left: auto;
+  padding: 0 9px;
+}
+.compare-options {
+  display: flex;
+  flex: none;
+  gap: 14px;
+  margin-left: auto;
+}
+.compare-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.compare-panes {
+  display: grid;
+  grid-template-columns: calc(var(--compare-left) - 3px) 6px minmax(0, 1fr);
+  /* Fill what the sticky header, file head and compare bar leave, so the
+     whole split fits on screen once scrolled to. */
+  height: calc(100vh - var(--sticky-top) - var(--compare-head, 0px) - var(--compare-bar, 50px) - 16px);
+  min-height: 360px;
+}
+.compare-pane {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--panel);
+}
+.compare-divider {
+  background: linear-gradient(var(--border), var(--border)) center / 1px 100% no-repeat;
+  cursor: col-resize;
+  touch-action: none;
+}
+.compare-divider:hover,
+.compare-divider:focus-visible,
+.compare-split.is-resizing .compare-divider {
+  background-color: color-mix(in oklch, var(--brand) 35%, transparent);
+  outline: none;
+}
+.compare-split.is-resizing {
+  user-select: none;
+}
+.compare-pane .markdown-preview[data-markdown-line-numbers] {
+  padding: 20px 24px 40px 64px;
+  border-top: 0;
+}
+.compare-pane .markdown-preview[data-markdown-line-numbers] > .markdown-source-line::before {
+  right: calc(100% + 14px);
+  width: 40px;
+}
+.compare-pane > .empty,
+.compare-pane > .media-preview {
+  margin: 16px;
+}
+.compare-missing code {
+  overflow-wrap: anywhere;
+}
+.compare-marks [data-compare-pane="left"] .compare-changed {
+  --compare-mark-bg: var(--red-bg);
+  --compare-mark-line: var(--red);
+}
+.compare-marks [data-compare-pane="right"] .compare-changed {
+  --compare-mark-bg: var(--green-bg);
+  --compare-mark-line: var(--green);
+}
+.compare-marks .markdown-body > .compare-changed,
+.compare-marks .markdown-body li.compare-changed {
+  background: var(--compare-mark-bg);
+  border-radius: 3px;
+  box-shadow: 0 0 0 4px var(--compare-mark-bg), -8px 0 0 1px var(--compare-mark-line);
+}
+.compare-marks .markdown-table tr.compare-changed > * {
+  background: var(--compare-mark-bg);
+}
+.compare-marks .markdown-table tr.compare-changed > :first-child {
+  box-shadow: inset 3px 0 0 var(--compare-mark-line);
+}
+.compare-marks .blob-row.compare-changed {
+  background: var(--compare-mark-bg);
+  box-shadow: inset 3px 0 0 var(--compare-mark-line);
+}
+@media (max-width: 760px) {
+  .compare-bar,
+  .compare-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .compare-bar-side + .compare-bar-side {
+    border-top: 1px solid var(--border);
+    border-left: 0;
+  }
+  .compare-panes {
+    grid-template-rows: 1fr 1fr;
+  }
+  .compare-divider {
+    display: none;
+  }
 }

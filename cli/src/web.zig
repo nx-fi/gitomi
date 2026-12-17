@@ -86,6 +86,8 @@ const routes = [_]Route{
     Route.static("/not-found.js", "application/javascript", not_found_js),
     Route.static("/fuzzy-search.js", "application/javascript", fuzzy_search_js),
     Route.static("/tree.js", "application/javascript", tree_js),
+    Route.static("/ref-menu.js", "application/javascript", ref_menu_js),
+    Route.static("/compare.js", "application/javascript", compare_js),
     Route.static("/code.js", "application/javascript", code_js),
     Route.static("/pdf.js", "application/javascript", pdf_js),
     Route.static("/projects.js", "application/javascript", projects_js),
@@ -1217,6 +1219,8 @@ const shortcuts_js = @embedFile("web/shortcuts.js");
 const not_found_js = @embedFile("web/not_found.js");
 const fuzzy_search_js = @embedFile("web/fuzzy_search.js");
 const tree_js = @embedFile("web/tree.js");
+const ref_menu_js = @embedFile("web/ref_menu.js");
+const compare_js = @embedFile("web/compare.js");
 const code_js = @embedFile("web/code.js");
 const pdf_js = @embedFile("web/pdf.js");
 const projects_js = @embedFile("web/projects.js");
@@ -1866,6 +1870,11 @@ test "web PDF preview assets are routed" {
 
 test "web fuzzy search asset is routed" {
     try expectStaticRoute("/fuzzy-search.js", "application/javascript", false);
+}
+
+test "web ref menu and compare assets are routed" {
+    try expectStaticRoute("/ref-menu.js", "application/javascript", false);
+    try expectStaticRoute("/compare.js", "application/javascript", false);
 }
 
 test "web theme stylesheets are routed" {

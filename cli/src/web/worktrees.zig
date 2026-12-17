@@ -319,6 +319,7 @@ fn appendWorktreeTotals(buf: *std.ArrayList(u8), allocator: Allocator, totals: W
         \\  <span><strong>{conflicts}</strong> {conflict_label}</span>
         \\  <span><strong>{locked}</strong> locked</span>
         \\  <span><strong>{prunable}</strong> prunable</span>
+        \\  <label class="list-search-field worktrees-search"><span class="button-icon icon-search" aria-hidden="true"></span><input type="search" placeholder="Filter worktrees" aria-label="Filter worktrees" autocomplete="off" spellcheck="false" data-list-search data-list-filter=".worktrees-table tbody > tr"></label>
         \\</div>
     , .{
         .total = shared.groupedUnsigned(@intCast(totals.total)),
@@ -344,6 +345,7 @@ fn appendWorktreeTable(buf: *std.ArrayList(u8), allocator: Allocator, worktrees:
     try appendTemplate(buf, allocator,
         \\    </tbody>
         \\  </table>
+        \\  <p class="list-search-empty" data-list-filter-empty hidden>No worktrees match.</p>
         \\</div>
     , .{});
 }
